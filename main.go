@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 
+	"github.com/link-vault/internal/cache"
 	"github.com/link-vault/internal/config"
 	"github.com/link-vault/internal/repository"
 )
@@ -17,16 +18,27 @@ func main() {
 		log.Fatalf("erro na configuração: %v", err)
 	}
 
-	// ── Banco de dados ────────────────────────────────────────
 	ctx := context.Background()
 
+	// ── Banco de dados ────────────────────────────────────────
 	pool, err := repository.NewPool(ctx, cfg.DatabaseURL)
 	if err != nil {
 		log.Fatalf("erro ao conectar no banco: %v", err)
 	}
 	defer pool.Close()
-
 	log.Println("conexão com PostgreSQL estabelecida")
+
+	// ── Redis ─────────────────────────────────────────────────
+	redisClient, err := cache.NewClient(ctx, cfg.RedisURL)
+	if err != nil {
+		log.Fatalf("erro ao conectar no Redis: %v", err)
+	}
+	defer redisClient.Close()
+	log.Println("conexão com Redis estabelecida")
+
+	// ── Dependências ──────────────────────────────────────────
+	_ = repository.NewLinkRepository(pool)
+	_ = cache.NewLinkCache(redisClient, cfg.CacheTTLSeconds)
 
 	// ── Rotas ─────────────────────────────────────────────────
 	mux := http.NewServeMux()
