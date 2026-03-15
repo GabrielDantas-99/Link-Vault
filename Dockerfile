@@ -5,7 +5,7 @@
 #   Este estágio NÃO vai para produção — é descartado após
 #   o build. O tamanho aqui não importa.
 # ══════════════════════════════════════════════════════════════
-FROM golang:1.22-alpine AS builder
+FROM golang:1.26.1-alpine AS builder
 
 # Instala certificados TLS — necessário para o Go baixar módulos
 # e para a aplicação fazer requisições HTTPS em tempo de execução

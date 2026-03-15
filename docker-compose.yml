@@ -1,0 +1,152 @@
+services:
+  # ────────────────────────────────────────────────────────────
+  #  db — PostgreSQL 16
+  #
+  #  Responsável pela persistência de links e cliques.
+  #  Expõe a porta 5432 apenas para ferramentas locais
+  #  (DBeaver, psql). Em produção essa porta seria removida.
+  # ────────────────────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    container_name: link-vault-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      # Volume nomeado: dados sobrevivem ao `docker compose down`
+      # Sem este volume, o banco é zerado toda vez que o container é recriado
+      - postgres_data:/var/lib/postgresql/data
+      # Script SQL executado automaticamente na primeira inicialização
+      # Cria as tabelas links e clicks
+      - ./migrations/001_create_tables.sql:/docker-entrypoint-initdb.d/001_create_tables.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      # pg_isready verifica se o PostgreSQL está aceitando conexões
+      # -U usa o usuário configurado, -d o banco configurado
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
+      interval: 5s # verifica a cada 5 segundos
+      timeout: 5s # falha se não responder em 5 segundos
+      retries: 5 # marca como unhealthy após 5 falhas consecutivas
+      start_period:
+        10s # aguarda 10s antes de começar a verificar
+        # (PostgreSQL demora alguns segundos para inicializar)
+    networks:
+      - link-vault-net
+
+  # ────────────────────────────────────────────────────────────
+  #  cache — Redis 7
+  #
+  #  Armazena slugs resolvidos com TTL configurável.
+  #  Evita consultas repetidas ao banco para o mesmo link.
+  # ────────────────────────────────────────────────────────────
+  cache:
+    image: redis:7-alpine
+    container_name: link-vault-cache
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 64mb
+      --maxmemory-policy allkeys-lru
+    # Flags explicadas:
+    #   appendonly yes       → persistência AOF: recupera dados após restart
+    #   maxmemory 64mb       → limite de memória do Redis neste container
+    #   maxmemory-policy     → quando cheio, remove as chaves menos usadas (LRU)
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+    networks:
+      - link-vault-net
+
+  # ────────────────────────────────────────────────────────────
+  #  api — Aplicação Go (build local)
+  #
+  #  Construída a partir do Dockerfile multi-stage.
+  #  Só inicia após db e cache estarem healthy.
+  # ────────────────────────────────────────────────────────────
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: link-vault-api
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB}?sslmode=disable
+      REDIS_URL: redis://cache:6379
+      PORT: ${PORT}
+      BASE_URL: ${BASE_URL}
+      SLUG_LENGTH: ${SLUG_LENGTH}
+      CACHE_TTL_SECONDS: ${CACHE_TTL_SECONDS}
+    depends_on:
+      db:
+        condition: service_healthy # aguarda PostgreSQL estar pronto
+      cache:
+        condition: service_healthy # aguarda Redis estar pronto
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:${PORT}/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    # A API não expõe porta diretamente para o host.
+    # Todo tráfego passa pelo Nginx na porta 80.
+    expose:
+      - "${PORT}"
+    networks:
+      - link-vault-net
+
+  # ────────────────────────────────────────────────────────────
+  #  proxy — Nginx
+  #
+  #  Única porta exposta para o host (:80).
+  #  Funciona como ponto de entrada único para a API.
+  # ────────────────────────────────────────────────────────────
+  proxy:
+    image: nginx:alpine
+    container_name: link-vault-proxy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      api:
+        condition: service_healthy
+    networks:
+      - link-vault-net
+
+# ──────────────────────────────────────────────────────────────
+#  Volumes nomeados
+#
+#  Declarar volumes aqui garante que o Docker os gerencie
+#  explicitamente. Os dados persistem entre `docker compose down`
+#  e são removidos apenas com `docker compose down -v`.
+# ──────────────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+    name: link-vault-postgres
+  redis_data:
+    name: link-vault-redis
+
+# ──────────────────────────────────────────────────────────────
+#  Rede bridge customizada
+#
+#  Todos os serviços compartilham esta rede interna.
+#  Comunicam-se pelo nome do serviço (ex: "db", "cache", "api")
+#  em vez de endereços IP — que mudam a cada reinicialização.
+#  Nenhuma porta interna fica acessível fora desta rede.
+# ──────────────────────────────────────────────────────────────
+networks:
+  link-vault-net:
+    name: link-vault-net
+    driver: bridge
