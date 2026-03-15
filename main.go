@@ -8,6 +8,7 @@ import (
 
 	"github.com/link-vault/internal/cache"
 	"github.com/link-vault/internal/config"
+	"github.com/link-vault/internal/handler"
 	"github.com/link-vault/internal/repository"
 )
 
@@ -37,16 +38,28 @@ func main() {
 	log.Println("conexão com Redis estabelecida")
 
 	// ── Dependências ──────────────────────────────────────────
-	_ = repository.NewLinkRepository(pool)
-	_ = cache.NewLinkCache(redisClient, cfg.CacheTTLSeconds)
+	linkRepo := repository.NewLinkRepository(pool)
+	linkCache := cache.NewLinkCache(redisClient, cfg.CacheTTLSeconds)
+	linkHandler := handler.NewLinkHandler(linkRepo, linkCache, cfg.BaseURL, cfg.SlugLength)
 
 	// ── Rotas ─────────────────────────────────────────────────
 	mux := http.NewServeMux()
 
+	// Health check — usado pelo Docker healthcheck
 	mux.HandleFunc("GET /health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		fmt.Fprintln(w, `{"status":"ok"}`)
 	})
+
+	// API de gerenciamento de links
+	mux.HandleFunc("POST /api/links", linkHandler.Create)
+	mux.HandleFunc("GET /api/links", linkHandler.List)
+	mux.HandleFunc("GET /api/links/{slug}", linkHandler.Get)
+	mux.HandleFunc("DELETE /api/links/{slug}", linkHandler.Delete)
+
+	// Redirecionamento — deve ser a última rota para não
+	// capturar /api/* antes dos handlers acima
+	mux.HandleFunc("GET /{slug}", linkHandler.Redirect)
 
 	// ── Servidor ──────────────────────────────────────────────
 	log.Printf("link-vault API listening on :%s", cfg.Port)
