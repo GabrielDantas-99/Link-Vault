@@ -1,0 +1,28 @@
+# Binários locais gerados pelo go build
+
+link-vault
+link-vault.exe
+
+# Ambiente local — nunca deve entrar na imagem
+
+.env
+
+# Controle de versão
+
+.git
+.gitignore
+
+# Documentação — não é necessária na imagem
+
+README.md
+\*.md
+
+# Scripts utilitários
+
+scripts/
+
+# Docker — não precisa copiar para dentro do contexto de build
+
+Dockerfile
+.dockerignore
+docker-compose\*.yml
